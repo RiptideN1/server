@@ -66,6 +66,40 @@ function buildInjectedScript(originalBase: string): string {
   history.replaceState = function(state, title, url) {
     return _rep(state, title, url ? px(String(url)) : url);
   };
+
+  // Override location.href setter so direct assignments (location.href = '/path')
+  // get proxied instead of navigating to our server's routes
+  try {
+    var _hrefDesc = Object.getOwnPropertyDescriptor(Location.prototype, 'href');
+    if (_hrefDesc && _hrefDesc.set) {
+      var _setHref = _hrefDesc.set;
+      Object.defineProperty(Location.prototype, 'href', {
+        get: _hrefDesc.get,
+        set: function(url) { return _setHref.call(this, px(String(url))); },
+        configurable: true
+      });
+    }
+  } catch(e) {}
+
+  // Override location.assign and location.replace
+  try {
+    var _locAssign = Location.prototype.assign;
+    Location.prototype.assign = function(url) { return _locAssign.call(this, px(String(url))); };
+    var _locReplace = Location.prototype.replace;
+    Location.prototype.replace = function(url) { return _locReplace.call(this, px(String(url))); };
+  } catch(e) {}
+
+  // Intercept all anchor clicks so dynamically-added links are also proxied
+  document.addEventListener('click', function(e) {
+    var el = e.target;
+    while (el && el.tagName !== 'A') el = el.parentElement;
+    if (!el || !el.href) return;
+    var href = el.getAttribute('href');
+    if (!href || href.startsWith('#') || href.startsWith('javascript:')) return;
+    if (el.href.includes('/api/proxy?url=')) return;
+    e.preventDefault();
+    window.location.href = px(el.href);
+  }, true);
 })();
 </script>`;
 }
