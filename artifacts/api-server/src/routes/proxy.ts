@@ -8,66 +8,72 @@ const router: IRouter = Router();
 
 const PROXY_PATH = "/api/proxy?url=";
 
-// Script injected into every proxied HTML page to intercept JS-driven navigation
-const INJECTED_SCRIPT = `<script>
+// Injected into every proxied HTML page — runs BEFORE the site's own JS
+// ORIGINAL_BASE is replaced server-side with the real page URL so relative
+// paths in JS are resolved against the correct origin.
+function buildInjectedScript(originalBase: string): string {
+  return `<script>
 (function() {
   var PP = '/api/proxy?url=';
+  var OB = ${JSON.stringify(originalBase)};
+
   function px(url) {
     if (!url) return url;
     var s = String(url);
-    if (s.startsWith('blob:') || s.startsWith('data:') || s.startsWith('javascript:') || s.startsWith('mailto:') || s.startsWith('tel:') || s.startsWith('#')) return s;
-    if (s.startsWith('/api/proxy')) return s;
-    try { return PP + encodeURIComponent(new URL(s, location.href).toString()); } catch(e) { return s; }
+    // Already proxied or non-proxiable scheme
+    if (s.includes('/api/proxy?url=')) return s;
+    if (/^(blob:|data:|javascript:|mailto:|tel:|#)/.test(s)) return s;
+    try {
+      // Resolve relative URLs against the ORIGINAL site base, not our proxy URL
+      var abs = new URL(s, OB).toString();
+      return PP + encodeURIComponent(abs);
+    } catch(e) { return s; }
   }
 
-  // Intercept fetch
+  // Override fetch
   var _fetch = window.fetch;
   window.fetch = function(input, init) {
     try {
-      var url = (typeof input === 'string') ? input : (input && input.url ? input.url : input);
-      var purl = px(url);
-      if (typeof input === 'string') return _fetch.call(this, purl, init);
-      if (input && typeof input.url === 'string') {
-        var req = new Request(purl, input);
-        return _fetch.call(this, req, init);
+      if (typeof input === 'string') return _fetch.call(this, px(input), init);
+      if (input instanceof Request) {
+        var r = new Request(px(input.url), input);
+        return _fetch.call(this, r, init);
       }
     } catch(e) {}
     return _fetch.apply(this, arguments);
   };
 
-  // Intercept XHR
+  // Override XHR
   var _open = XMLHttpRequest.prototype.open;
-  XMLHttpRequest.prototype.open = function(method, url) {
-    var args = Array.from(arguments);
-    args[1] = px(url);
+  XMLHttpRequest.prototype.open = function() {
+    var args = Array.prototype.slice.call(arguments);
+    if (args[1]) args[1] = px(String(args[1]));
     return _open.apply(this, args);
   };
 
-  // Intercept location.href set / location.assign / location.replace
-  var _assign = location.assign.bind(location);
-  var _replace = location.replace.bind(location);
-  try {
-    location.assign = function(u) { _assign(px(u)); };
-    location.replace = function(u) { _replace(px(u)); };
-  } catch(e) {}
+  // Override window.open
+  var _wopen = window.open;
+  window.open = function(url, target, features) {
+    return _wopen.call(this, url ? px(url) : url, target, features);
+  };
 
-  // Intercept history.pushState / replaceState
+  // Override history navigation
   var _push = history.pushState.bind(history);
   var _rep  = history.replaceState.bind(history);
-  history.pushState = function(state, title, url) { return _push(state, title, url ? px(url) : url); };
-  history.replaceState = function(state, title, url) { return _rep(state, title, url ? px(url) : url); };
-
-  // Intercept window.open
-  var _wopen = window.open;
-  window.open = function(url, target, features) { return _wopen(px(url), target, features); };
+  history.pushState = function(state, title, url) {
+    return _push(state, title, url ? px(String(url)) : url);
+  };
+  history.replaceState = function(state, title, url) {
+    return _rep(state, title, url ? px(String(url)) : url);
+  };
 })();
 </script>`;
+}
 
 function resolveUrl(relative: string, base: string): string | null {
   try {
     const abs = new URL(relative, base).toString();
-    // skip data/blob/js URIs
-    if (/^(data|blob|javascript|mailto|tel):/i.test(abs)) return null;
+    if (/^(data:|blob:|javascript:|mailto:|tel:)/i.test(abs)) return null;
     return abs;
   } catch {
     return null;
@@ -75,7 +81,9 @@ function resolveUrl(relative: string, base: string): string | null {
 }
 
 function proxyify(url: string, base: string): string {
-  const abs = resolveUrl(url, base);
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.startsWith("#")) return url;
+  const abs = resolveUrl(trimmed, base);
   if (!abs) return url;
   return PROXY_PATH + encodeURIComponent(abs);
 }
@@ -84,13 +92,19 @@ function rewriteAttr(html: string, base: string, attrs: string[]): string {
   for (const attr of attrs) {
     // Double-quoted
     html = html.replace(
-      new RegExp(`(\\s${attr}=")([^"#][^"]*)"`, "gi"),
-      (_: string, pre: string, url: string) => `${pre}${proxyify(url.trim(), base)}"`
+      new RegExp(`(\\s${attr}=")([^"]+)"`, "gi"),
+      (_: string, pre: string, url: string) => {
+        if (url.startsWith("#") || url.startsWith("javascript:") || url.startsWith("data:")) return _ ;
+        return `${pre}${proxyify(url, base)}"`;
+      }
     );
     // Single-quoted
     html = html.replace(
-      new RegExp(`(\\s${attr}=')([^'#][^']*)'`, "gi"),
-      (_: string, pre: string, url: string) => `${pre}${proxyify(url.trim(), base)}'`
+      new RegExp(`(\\s${attr}=')([^']+)'`, "gi"),
+      (_: string, pre: string, url: string) => {
+        if (url.startsWith("#") || url.startsWith("javascript:") || url.startsWith("data:")) return _;
+        return `${pre}${proxyify(url, base)}'`;
+      }
     );
   }
   return html;
@@ -98,74 +112,77 @@ function rewriteAttr(html: string, base: string, attrs: string[]): string {
 
 function rewriteSrcset(html: string, base: string): string {
   return html.replace(/(\ssrcset=")([^"]+)"/gi, (_: string, pre: string, srcset: string) => {
-    const rewritten = srcset.replace(/([^\s,]+)(\s+\d+[wx])?/g, (m: string, url: string, desc: string) => {
-      return proxyify(url.trim(), base) + (desc || "");
+    const rewritten = srcset.replace(/(^|,\s*)(\S+)(\s+[^,]*)?/g, (m: string, sep: string, url: string, desc: string) => {
+      return sep + proxyify(url.trim(), base) + (desc || "");
     });
     return `${pre}${rewritten}"`;
   });
 }
 
 function rewriteCssUrls(css: string, base: string): string {
-  return css.replace(/url\((['"]?)([^'")\s]+)\1\)/gi, (_: string, q: string, url: string) => {
-    if (/^(data|#)/.test(url)) return _;
-    return `url(${q}${proxyify(url, base)}${q})`;
-  }).replace(/@import\s+['"]([^'"]+)['"]/gi, (_: string, url: string) => {
-    return `@import '${proxyify(url, base)}'`;
-  });
+  return css
+    .replace(/url\((['"]?)([^'")\s]+)\1\)/gi, (_: string, q: string, url: string) => {
+      if (/^(data:|#)/.test(url)) return _;
+      return `url(${q}${proxyify(url, base)}${q})`;
+    })
+    .replace(/@import\s+['"]([^'"]+)['"]/gi, (_: string, url: string) => {
+      return `@import '${proxyify(url, base)}'`;
+    });
 }
 
-function rewriteHtml(html: string, baseUrl: string): string {
+function rewriteHtml(html: string, finalUrl: string): string {
   let result = html;
 
-  // Remove X-Frame-Options and CSP meta tags
+  // Strip security headers that prevent embedding
   result = result.replace(/<meta[^>]+http-equiv=["']?X-Frame-Options["']?[^>]*>/gi, "");
   result = result.replace(/<meta[^>]+http-equiv=["']?Content-Security-Policy["']?[^>]*>/gi, "");
-  // Remove meta refresh redirects
   result = result.replace(/<meta[^>]+http-equiv=["']?refresh["']?[^>]*>/gi, "");
 
-  // Remove existing <base> tags and add our own
+  // Remove all existing <base> tags, then inject ours pointing to the ORIGINAL url
+  // so document.baseURI is correct for the injected script and the browser
   result = result.replace(/<base[^>]*>/gi, "");
 
-  // Rewrite href, src, action, data-src etc.
-  result = rewriteAttr(result, baseUrl, ["href", "src", "action", "data-src", "data-href", "data-url", "poster"]);
-  result = rewriteSrcset(result, baseUrl);
+  // Rewrite standard HTML URL attributes
+  result = rewriteAttr(result, finalUrl, [
+    "href", "src", "action", "data-src", "data-href", "data-url", "poster", "formaction",
+  ]);
+  result = rewriteSrcset(result, finalUrl);
 
-  // Rewrite inline style url()
+  // Rewrite inline styles
   result = result.replace(/(style=")([^"]*url\([^)]+\)[^"]*?)"/gi, (_: string, pre: string, style: string) => {
-    return `${pre}${rewriteCssUrls(style, baseUrl)}"`;
+    return `${pre}${rewriteCssUrls(style, finalUrl)}"`;
   });
 
-  // Rewrite <style> tag contents
+  // Rewrite <style> blocks
   result = result.replace(/(<style[^>]*>)([\s\S]*?)(<\/style>)/gi, (_: string, open: string, css: string, close: string) => {
-    return open + rewriteCssUrls(css, baseUrl) + close;
+    return open + rewriteCssUrls(css, finalUrl) + close;
   });
 
-  // Inject interceptor script + base tag at very start of <head>
-  const headTag = /<head([^>]*)>/i.exec(result);
-  if (headTag) {
-    const insertAt = headTag.index + headTag[0].length;
-    result = result.slice(0, insertAt) + INJECTED_SCRIPT + result.slice(insertAt);
+  // Inject base tag + interceptor script right after <head>
+  const injected = `<base href="${finalUrl}">${buildInjectedScript(finalUrl)}`;
+  const headMatch = /<head([^>]*)>/i.exec(result);
+  if (headMatch) {
+    const insertAt = headMatch.index + headMatch[0].length;
+    result = result.slice(0, insertAt) + injected + result.slice(insertAt);
   } else {
-    result = INJECTED_SCRIPT + result;
+    // No <head> tag — prepend
+    result = `<head>${injected}</head>` + result;
   }
 
   return result;
 }
 
-function fetchUrl(targetUrl: string, maxRedirects = 8): Promise<{
-  statusCode: number;
-  contentType: string;
-  body: Buffer;
-  finalUrl: string;
-}> {
+function fetchUrl(
+  targetUrl: string,
+  maxRedirects = 8
+): Promise<{ statusCode: number; contentType: string; body: Buffer; finalUrl: string }> {
   return new Promise((resolve, reject) => {
-    if (maxRedirects < 0) {
-      reject(new Error("Too many redirects"));
-      return;
-    }
+    if (maxRedirects < 0) { reject(new Error("Too many redirects")); return; }
+
     const parsed = new URL(targetUrl);
     const isHttps = parsed.protocol === "https:";
     const lib = isHttps ? https : http;
+
     const options = {
       hostname: parsed.hostname,
       port: parsed.port || (isHttps ? 443 : 80),
@@ -176,39 +193,31 @@ function fetchUrl(targetUrl: string, maxRedirects = 8): Promise<{
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
-        "Accept-Encoding": "gzip, deflate",
+        "Accept-Encoding": "gzip, deflate, br",
         "Connection": "close",
       },
     };
 
     const req = lib.request(options, (res) => {
-      if ([301, 302, 303, 307, 308].includes(res.statusCode || 0) && res.headers.location) {
+      const status = res.statusCode || 200;
+      if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
         res.resume();
-        const redirectUrl = new URL(res.headers.location, targetUrl).toString();
-        fetchUrl(redirectUrl, maxRedirects - 1).then(resolve).catch(reject);
+        const next = new URL(res.headers.location, targetUrl).toString();
+        fetchUrl(next, maxRedirects - 1).then(resolve).catch(reject);
         return;
       }
 
-      const chunks: Buffer[] = [];
-      const contentEncoding = res.headers["content-encoding"] || "";
+      const enc = (res.headers["content-encoding"] || "").toLowerCase();
       const contentType = res.headers["content-type"] || "application/octet-stream";
+      const chunks: Buffer[] = [];
 
       let stream: NodeJS.ReadableStream = res;
-      if (contentEncoding === "gzip") {
-        stream = res.pipe(zlib.createGunzip());
-      } else if (contentEncoding === "deflate") {
-        stream = res.pipe(zlib.createInflate());
-      } else if (contentEncoding === "br") {
-        stream = res.pipe(zlib.createBrotliDecompress());
-      }
+      if (enc === "gzip") stream = res.pipe(zlib.createGunzip());
+      else if (enc === "deflate") stream = res.pipe(zlib.createInflate());
+      else if (enc === "br") stream = res.pipe(zlib.createBrotliDecompress());
 
-      stream.on("data", (chunk: Buffer) => chunks.push(chunk));
-      stream.on("end", () => resolve({
-        statusCode: res.statusCode || 200,
-        contentType,
-        body: Buffer.concat(chunks),
-        finalUrl: targetUrl,
-      }));
+      stream.on("data", (c: Buffer) => chunks.push(c));
+      stream.on("end", () => resolve({ statusCode: status, contentType, body: Buffer.concat(chunks), finalUrl: targetUrl }));
       stream.on("error", reject);
     });
 
@@ -236,32 +245,27 @@ router.get("/proxy", async (req: Request, res: Response) => {
   try {
     const result = await fetchUrl(targetUrl);
     const ct = result.contentType.toLowerCase();
-    const isHtml = ct.includes("text/html");
-    const isCss = ct.includes("text/css");
 
-    // Set permissive headers
     res.setHeader("X-Final-Url", result.finalUrl);
     res.removeHeader("X-Frame-Options");
     res.removeHeader("Content-Security-Policy");
     res.setHeader("Access-Control-Allow-Origin", "*");
 
-    if (isHtml) {
+    if (ct.includes("text/html")) {
       const html = result.body.toString("utf-8");
-      const rewritten = rewriteHtml(html, result.finalUrl);
       res.setHeader("Content-Type", "text/html; charset=utf-8");
-      res.send(rewritten);
-    } else if (isCss) {
+      res.send(rewriteHtml(html, result.finalUrl));
+    } else if (ct.includes("text/css")) {
       const css = result.body.toString("utf-8");
-      const rewritten = rewriteCssUrls(css, result.finalUrl);
       res.setHeader("Content-Type", "text/css; charset=utf-8");
-      res.send(rewritten);
+      res.send(rewriteCssUrls(css, result.finalUrl));
     } else {
       res.setHeader("Content-Type", result.contentType);
       res.send(result.body);
     }
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Unknown error";
-    res.status(500).json({ error: `Proxy error: ${message}` });
+    const msg = err instanceof Error ? err.message : "Unknown error";
+    res.status(500).json({ error: `Proxy error: ${msg}` });
   }
 });
 
