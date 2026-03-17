@@ -1,5 +1,4 @@
-import { useState, useEffect } from 'react';
-import { proxyFetch } from '@workspace/api-client-react';
+import { useState, useEffect, useCallback } from 'react';
 
 export function useBrowser() {
   const [history, setHistory] = useState<string[]>([]);
@@ -9,31 +8,39 @@ export function useBrowser() {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [currentUrl, setCurrentUrl] = useState('');
 
-  const executeFetch = async (targetUrl: string) => {
+  const executeFetch = useCallback(async (targetUrl: string) => {
     setIsLoading(true);
     setError(null);
     setCurrentUrl(targetUrl);
-    
+
     try {
-      const htmlContent = await proxyFetch({ url: targetUrl });
-      const blob = new Blob([htmlContent], { type: 'text/html' });
+      const response = await fetch(`/api/proxy?url=${encodeURIComponent(targetUrl)}`);
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({ error: 'Unknown error' }));
+        throw new Error(data.error || `HTTP ${response.status}`);
+      }
+      const finalUrl = response.headers.get('X-Final-Url') || targetUrl;
+      setCurrentUrl(finalUrl);
+      const html = await response.text();
+      const blob = new Blob([html], { type: 'text/html' });
       const url = URL.createObjectURL(blob);
-      
+
       setBlobUrl(prev => {
         if (prev) URL.revokeObjectURL(prev);
         return url;
       });
-    } catch (err: any) {
-      setError(err.message || 'Failed to securely fetch this website.');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Failed to fetch this website.';
+      setError(message);
       setBlobUrl(null);
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
 
-  const parseAndNavigate = (input: string) => {
+  const parseAndNavigate = useCallback((input: string) => {
     if (!input.trim()) return;
-    
+
     let targetUrl = input.trim();
     if (!/^https?:\/\//i.test(targetUrl)) {
       if (/^[a-zA-Z0-9-]+\.[a-zA-Z]{2,}(?:\/.*)?$/.test(targetUrl) && !targetUrl.includes(' ')) {
@@ -42,34 +49,49 @@ export function useBrowser() {
         targetUrl = `https://www.google.com/search?q=${encodeURIComponent(targetUrl)}`;
       }
     }
-    
-    const newHistory = history.slice(0, currentIndex + 1);
-    newHistory.push(targetUrl);
-    setHistory(newHistory);
-    setCurrentIndex(newHistory.length - 1);
-    
+
+    setHistory(prev => {
+      const newHistory = prev.slice(0, currentIndex + 1);
+      newHistory.push(targetUrl);
+      setCurrentIndex(newHistory.length - 1);
+      return newHistory;
+    });
+
     executeFetch(targetUrl);
-  };
+  }, [currentIndex, executeFetch]);
 
-  const goBack = () => {
+  // Navigate directly to an absolute URL (used by postMessage from iframe)
+  const navigateDirect = useCallback((url: string) => {
+    setHistory(prev => {
+      const newHistory = prev.slice(0, currentIndex + 1);
+      newHistory.push(url);
+      setCurrentIndex(newHistory.length - 1);
+      return newHistory;
+    });
+    executeFetch(url);
+  }, [currentIndex, executeFetch]);
+
+  const goBack = useCallback(() => {
     if (currentIndex > 0) {
-      setCurrentIndex(currentIndex - 1);
-      executeFetch(history[currentIndex - 1]);
+      const newIndex = currentIndex - 1;
+      setCurrentIndex(newIndex);
+      executeFetch(history[newIndex]);
     }
-  };
+  }, [currentIndex, history, executeFetch]);
 
-  const goForward = () => {
+  const goForward = useCallback(() => {
     if (currentIndex < history.length - 1) {
-      setCurrentIndex(currentIndex + 1);
-      executeFetch(history[currentIndex + 1]);
+      const newIndex = currentIndex + 1;
+      setCurrentIndex(newIndex);
+      executeFetch(history[newIndex]);
     }
-  };
+  }, [currentIndex, history, executeFetch]);
 
-  const reload = () => {
+  const reload = useCallback(() => {
     if (currentIndex >= 0 && currentIndex < history.length) {
       executeFetch(history[currentIndex]);
     }
-  };
+  }, [currentIndex, history, executeFetch]);
 
   useEffect(() => {
     return () => {
@@ -85,6 +107,7 @@ export function useBrowser() {
     canGoBack: currentIndex > 0,
     canGoForward: currentIndex < history.length - 1,
     parseAndNavigate,
+    navigateDirect,
     goBack,
     goForward,
     reload

@@ -26,6 +26,7 @@ export default function Browser() {
     canGoBack,
     canGoForward,
     parseAndNavigate,
+    navigateDirect,
     goBack,
     goForward,
     reload
@@ -50,6 +51,19 @@ export default function Browser() {
       setInputValue(currentUrl);
     }
   }, [currentUrl]);
+
+  // Listen for navigation messages from the proxied iframe
+  useEffect(() => {
+    const handler = (event: MessageEvent) => {
+      if (event.data && event.data.type === 'PROXY_NAVIGATE' && event.data.url) {
+        const url = event.data.url as string;
+        setInputValue(url);
+        navigateDirect(url);
+      }
+    };
+    window.addEventListener('message', handler);
+    return () => window.removeEventListener('message', handler);
+  }, [navigateDirect]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -174,11 +188,11 @@ export default function Browser() {
         {/* The Iframe */}
         {!error && blobUrl && (
           <iframe 
-            key={blobUrl} // Force re-render on new URL
+            key={blobUrl}
             src={blobUrl} 
             className="w-full h-full border-none flex-1 bg-white" 
             title="Proxied Content"
-            sandbox="allow-same-origin allow-scripts allow-forms"
+            sandbox="allow-same-origin allow-scripts allow-forms allow-popups"
           />
         )}
         
