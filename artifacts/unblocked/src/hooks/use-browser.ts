@@ -1,106 +1,138 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
+
+const PROXY_BASE = '/api/proxy?url=';
+
+function toProxyUrl(input: string): string {
+  let target = input.trim();
+  if (!target) return '';
+  if (!/^https?:\/\//i.test(target)) {
+    if (/^[a-zA-Z0-9-]+\.[a-zA-Z]{2,}(?:\/.*)?$/.test(target) && !target.includes(' ')) {
+      target = `https://${target}`;
+    } else {
+      target = `https://www.google.com/search?q=${encodeURIComponent(target)}`;
+    }
+  }
+  return PROXY_BASE + encodeURIComponent(target);
+}
+
+function extractUrlFromProxy(proxyHref: string): string {
+  try {
+    const u = new URL(proxyHref, window.location.origin);
+    const rawUrl = u.searchParams.get('url');
+    return rawUrl || proxyHref;
+  } catch {
+    return proxyHref;
+  }
+}
 
 export function useBrowser() {
-  const [history, setHistory] = useState<string[]>([]);
+  const [history, setHistory] = useState<string[]>([]);   // stores actual target URLs
   const [currentIndex, setCurrentIndex] = useState(-1);
+  const [iframeSrc, setIframeSrc] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [currentUrl, setCurrentUrl] = useState('');
+  const historyRef = useRef<string[]>([]);
+  const indexRef = useRef(-1);
 
-  const executeFetch = useCallback(async (targetUrl: string) => {
-    setIsLoading(true);
+  const pushAndLoad = useCallback((targetUrl: string) => {
+    const newHistory = historyRef.current.slice(0, indexRef.current + 1);
+    newHistory.push(targetUrl);
+    historyRef.current = newHistory;
+    indexRef.current = newHistory.length - 1;
+    setHistory([...newHistory]);
+    setCurrentIndex(newHistory.length - 1);
     setError(null);
+    setIsLoading(true);
     setCurrentUrl(targetUrl);
-
-    try {
-      const response = await fetch(`/api/proxy?url=${encodeURIComponent(targetUrl)}`);
-      if (!response.ok) {
-        const data = await response.json().catch(() => ({ error: 'Unknown error' }));
-        throw new Error(data.error || `HTTP ${response.status}`);
-      }
-      const finalUrl = response.headers.get('X-Final-Url') || targetUrl;
-      setCurrentUrl(finalUrl);
-      const html = await response.text();
-      const blob = new Blob([html], { type: 'text/html' });
-      const url = URL.createObjectURL(blob);
-
-      setBlobUrl(prev => {
-        if (prev) URL.revokeObjectURL(prev);
-        return url;
-      });
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to fetch this website.';
-      setError(message);
-      setBlobUrl(null);
-    } finally {
-      setIsLoading(false);
-    }
+    setIframeSrc(PROXY_BASE + encodeURIComponent(targetUrl));
   }, []);
 
   const parseAndNavigate = useCallback((input: string) => {
-    if (!input.trim()) return;
-
-    let targetUrl = input.trim();
-    if (!/^https?:\/\//i.test(targetUrl)) {
-      if (/^[a-zA-Z0-9-]+\.[a-zA-Z]{2,}(?:\/.*)?$/.test(targetUrl) && !targetUrl.includes(' ')) {
-        targetUrl = `https://${targetUrl}`;
+    let target = input.trim();
+    if (!target) return;
+    if (!/^https?:\/\//i.test(target)) {
+      if (/^[a-zA-Z0-9-]+\.[a-zA-Z]{2,}(?:\/.*)?$/.test(target) && !target.includes(' ')) {
+        target = `https://${target}`;
       } else {
-        targetUrl = `https://www.google.com/search?q=${encodeURIComponent(targetUrl)}`;
+        target = `https://www.google.com/search?q=${encodeURIComponent(target)}`;
       }
     }
+    pushAndLoad(target);
+  }, [pushAndLoad]);
 
-    setHistory(prev => {
-      const newHistory = prev.slice(0, currentIndex + 1);
-      newHistory.push(targetUrl);
-      setCurrentIndex(newHistory.length - 1);
-      return newHistory;
-    });
-
-    executeFetch(targetUrl);
-  }, [currentIndex, executeFetch]);
-
-  // Navigate directly to an absolute URL (used by postMessage from iframe)
   const navigateDirect = useCallback((url: string) => {
-    setHistory(prev => {
-      const newHistory = prev.slice(0, currentIndex + 1);
-      newHistory.push(url);
-      setCurrentIndex(newHistory.length - 1);
-      return newHistory;
-    });
-    executeFetch(url);
-  }, [currentIndex, executeFetch]);
+    pushAndLoad(url);
+  }, [pushAndLoad]);
 
   const goBack = useCallback(() => {
-    if (currentIndex > 0) {
-      const newIndex = currentIndex - 1;
+    if (indexRef.current > 0) {
+      const newIndex = indexRef.current - 1;
+      indexRef.current = newIndex;
       setCurrentIndex(newIndex);
-      executeFetch(history[newIndex]);
+      const url = historyRef.current[newIndex];
+      setCurrentUrl(url);
+      setError(null);
+      setIsLoading(true);
+      setIframeSrc(PROXY_BASE + encodeURIComponent(url));
     }
-  }, [currentIndex, history, executeFetch]);
+  }, []);
 
   const goForward = useCallback(() => {
-    if (currentIndex < history.length - 1) {
-      const newIndex = currentIndex + 1;
+    if (indexRef.current < historyRef.current.length - 1) {
+      const newIndex = indexRef.current + 1;
+      indexRef.current = newIndex;
       setCurrentIndex(newIndex);
-      executeFetch(history[newIndex]);
+      const url = historyRef.current[newIndex];
+      setCurrentUrl(url);
+      setError(null);
+      setIsLoading(true);
+      setIframeSrc(PROXY_BASE + encodeURIComponent(url));
     }
-  }, [currentIndex, history, executeFetch]);
+  }, []);
 
   const reload = useCallback(() => {
-    if (currentIndex >= 0 && currentIndex < history.length) {
-      executeFetch(history[currentIndex]);
+    if (indexRef.current >= 0) {
+      const url = historyRef.current[indexRef.current];
+      setError(null);
+      setIsLoading(true);
+      // Force reload by appending a cache buster then removing it
+      setIframeSrc('');
+      setTimeout(() => setIframeSrc(PROXY_BASE + encodeURIComponent(url)), 10);
     }
-  }, [currentIndex, history, executeFetch]);
+  }, []);
 
-  useEffect(() => {
-    return () => {
-      if (blobUrl) URL.revokeObjectURL(blobUrl);
-    };
-  }, [blobUrl]);
+  const onIframeLoad = useCallback((iframeEl: HTMLIFrameElement) => {
+    setIsLoading(false);
+    try {
+      const href = iframeEl.contentWindow?.location.href || '';
+      if (href && href !== 'about:blank') {
+        const actual = extractUrlFromProxy(href);
+        if (actual && actual !== currentUrl) {
+          setCurrentUrl(actual);
+          // Update history if navigated within the iframe
+          if (!historyRef.current.includes(actual)) {
+            const newHistory = historyRef.current.slice(0, indexRef.current + 1);
+            newHistory.push(actual);
+            historyRef.current = newHistory;
+            indexRef.current = newHistory.length - 1;
+            setHistory([...newHistory]);
+            setCurrentIndex(newHistory.length - 1);
+          }
+        }
+      }
+    } catch {
+      // cross-origin safety - ignore
+    }
+  }, [currentUrl]);
+
+  const onIframeError = useCallback(() => {
+    setIsLoading(false);
+    setError('Failed to load the page. The site may be blocking proxy access.');
+  }, []);
 
   return {
-    blobUrl,
+    iframeSrc,
     isLoading,
     error,
     currentUrl,
@@ -110,6 +142,8 @@ export function useBrowser() {
     navigateDirect,
     goBack,
     goForward,
-    reload
+    reload,
+    onIframeLoad,
+    onIframeError,
   };
 }

@@ -17,9 +17,10 @@ export default function Browser() {
   const [, setLocation] = useLocation();
   const [inputValue, setInputValue] = useState("");
   const initRef = useRef(false);
-  
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+
   const {
-    blobUrl,
+    iframeSrc,
     isLoading,
     error,
     currentUrl,
@@ -29,7 +30,9 @@ export default function Browser() {
     navigateDirect,
     goBack,
     goForward,
-    reload
+    reload,
+    onIframeLoad,
+    onIframeError,
   } = useBrowser();
 
   // Initialize from URL search param
@@ -52,10 +55,10 @@ export default function Browser() {
     }
   }, [currentUrl]);
 
-  // Listen for navigation messages from the proxied iframe
+  // Listen for navigation postMessages from the proxied iframe (JS-driven nav)
   useEffect(() => {
     const handler = (event: MessageEvent) => {
-      if (event.data && event.data.type === 'PROXY_NAVIGATE' && event.data.url) {
+      if (event.data?.type === 'PROXY_NAVIGATE' && event.data.url) {
         const url = event.data.url as string;
         setInputValue(url);
         navigateDirect(url);
@@ -72,21 +75,23 @@ export default function Browser() {
     }
   };
 
-  const handleHomeClick = () => {
-    setLocation("/");
+  const handleIframeLoad = () => {
+    if (iframeRef.current) {
+      onIframeLoad(iframeRef.current);
+    }
   };
 
   return (
     <div className="flex flex-col h-screen w-full bg-background overflow-hidden">
       {/* Browser Chrome (Top Bar) */}
-      <header className="flex-none h-16 glass-panel border-b-0 flex items-center px-4 gap-3 z-20 sticky top-0">
-        <div className="flex items-center gap-1.5 mr-2">
+      <header className="flex-none h-14 glass-panel border-b border-white/5 flex items-center px-3 gap-2 z-20 sticky top-0">
+        <div className="flex items-center gap-1">
           <Button 
             variant="ghost" 
             size="icon" 
             onClick={goBack} 
             disabled={!canGoBack}
-            className="text-muted-foreground hover:text-white rounded-full w-9 h-9"
+            className="text-muted-foreground hover:text-white rounded-full w-8 h-8"
           >
             <ArrowLeft className="w-4 h-4" />
           </Button>
@@ -95,7 +100,7 @@ export default function Browser() {
             size="icon" 
             onClick={goForward} 
             disabled={!canGoForward}
-            className="text-muted-foreground hover:text-white rounded-full w-9 h-9"
+            className="text-muted-foreground hover:text-white rounded-full w-8 h-8"
           >
             <ArrowRight className="w-4 h-4" />
           </Button>
@@ -103,8 +108,7 @@ export default function Browser() {
             variant="ghost" 
             size="icon" 
             onClick={reload}
-            disabled={isLoading && !error}
-            className="text-muted-foreground hover:text-white rounded-full w-9 h-9"
+            className="text-muted-foreground hover:text-white rounded-full w-8 h-8"
           >
             <RotateCw className={`w-4 h-4 ${isLoading ? 'animate-spin opacity-50' : ''}`} />
           </Button>
@@ -112,54 +116,44 @@ export default function Browser() {
 
         <form 
           onSubmit={handleSearchSubmit} 
-          className="flex-1 max-w-4xl mx-auto flex items-center"
+          className="flex-1 max-w-4xl mx-auto"
         >
-          <div className="relative w-full flex items-center">
-            <div className="absolute left-3 text-muted-foreground">
-              <Lock className="w-4 h-4 text-emerald-400" />
-            </div>
+          <div className="relative flex items-center">
+            <Lock className="absolute left-3 w-3.5 h-3.5 text-emerald-400" />
             <input
               type="text"
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
-              className="w-full h-10 bg-black/40 border border-white/10 rounded-full pl-10 pr-4 text-sm text-white focus:outline-none focus:border-primary/50 focus:bg-black/60 focus:ring-1 focus:ring-primary/50 transition-all placeholder:text-white/30"
-              placeholder="Search or enter web address"
+              className="w-full h-9 bg-black/40 border border-white/10 rounded-full pl-9 pr-4 text-sm text-white focus:outline-none focus:border-primary/50 focus:bg-black/60 transition-all placeholder:text-white/30"
+              placeholder="Search or enter URL..."
             />
           </div>
         </form>
 
-        <div className="flex items-center ml-2">
-          <Button 
-            variant="ghost" 
-            size="icon" 
-            onClick={handleHomeClick}
-            className="text-muted-foreground hover:text-white rounded-full w-9 h-9"
-          >
-            <Home className="w-4 h-4" />
-          </Button>
-        </div>
+        <Button 
+          variant="ghost" 
+          size="icon" 
+          onClick={() => setLocation("/")}
+          className="text-muted-foreground hover:text-white rounded-full w-8 h-8"
+        >
+          <Home className="w-4 h-4" />
+        </Button>
       </header>
 
+      {/* Progress bar */}
+      {isLoading && (
+        <div className="h-0.5 bg-transparent relative overflow-hidden">
+          <motion.div
+            className="absolute inset-y-0 left-0 bg-primary"
+            initial={{ width: "0%" }}
+            animate={{ width: "90%" }}
+            transition={{ duration: 8, ease: "easeOut" }}
+          />
+        </div>
+      )}
+
       {/* Main Content Area */}
-      <main className="flex-1 relative bg-white flex flex-col">
-        
-        {/* Loading Overlay */}
-        <AnimatePresence>
-          {isLoading && (
-            <motion.div 
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="absolute inset-0 z-10 bg-background/80 backdrop-blur-sm flex items-center justify-center"
-            >
-              <div className="flex flex-col items-center bg-card p-8 rounded-2xl border border-white/5 shadow-2xl">
-                <Loader2 className="w-10 h-10 text-primary animate-spin mb-4" />
-                <h3 className="text-white font-medium text-lg">Fetching Content</h3>
-                <p className="text-muted-foreground text-sm mt-1">Bypassing restrictions...</p>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+      <main className="flex-1 relative flex flex-col overflow-hidden">
 
         {/* Error Overlay */}
         <AnimatePresence>
@@ -174,10 +168,10 @@ export default function Browser() {
                 <div className="w-16 h-16 bg-destructive/20 rounded-2xl flex items-center justify-center mx-auto mb-6">
                   <ShieldAlert className="w-8 h-8 text-destructive" />
                 </div>
-                <h2 className="text-2xl font-bold text-white mb-2">Connection Failed</h2>
+                <h2 className="text-2xl font-bold text-white mb-2">Could Not Load Page</h2>
                 <p className="text-white/70 mb-8">{error}</p>
                 <div className="flex justify-center gap-4">
-                  <Button variant="outline" onClick={handleHomeClick}>Return Home</Button>
+                  <Button variant="outline" onClick={() => setLocation("/")}>Return Home</Button>
                   <Button onClick={reload}>Try Again</Button>
                 </div>
               </div>
@@ -185,23 +179,36 @@ export default function Browser() {
           )}
         </AnimatePresence>
 
-        {/* The Iframe */}
-        {!error && blobUrl && (
-          <iframe 
-            key={blobUrl}
-            src={blobUrl} 
-            className="w-full h-full border-none flex-1 bg-white" 
-            title="Proxied Content"
-            sandbox="allow-same-origin allow-scripts allow-forms allow-popups"
-          />
-        )}
-        
-        {/* Empty State / Initial */}
-        {!isLoading && !error && !blobUrl && (
+        {/* Loading state when no src yet */}
+        {!iframeSrc && !error && (
           <div className="absolute inset-0 bg-background flex flex-col items-center justify-center text-muted-foreground">
             <Lock className="w-12 h-12 mb-4 opacity-20" />
-            <p>Enter a URL to begin browsing securely.</p>
+            <p>Enter a URL to begin browsing.</p>
           </div>
+        )}
+
+        {/* Iframe — loads proxy URL directly */}
+        {iframeSrc && (
+          <>
+            {isLoading && (
+              <div className="absolute inset-0 z-10 pointer-events-none flex items-start justify-center pt-16">
+                <div className="flex items-center gap-2 bg-card/90 backdrop-blur px-4 py-2 rounded-full border border-white/10 shadow-xl">
+                  <Loader2 className="w-4 h-4 text-primary animate-spin" />
+                  <span className="text-white text-sm">Loading...</span>
+                </div>
+              </div>
+            )}
+            <iframe
+              ref={iframeRef}
+              key={iframeSrc}
+              src={iframeSrc}
+              className="w-full flex-1 border-none bg-white"
+              title="Proxied Content"
+              onLoad={handleIframeLoad}
+              onError={onIframeError}
+              sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads"
+            />
+          </>
         )}
       </main>
     </div>
