@@ -1,0 +1,14 @@
+packages:
+  "framer-motion": "For stunning page transitions, loading spinners, and micro-interactions"
+  "clsx": "Utility for constructing className strings conditionally"
+  "tailwind-merge": "Utility for merging tailwind classes without style conflicts"
+
+images:
+  - path: "artifacts/unblocked/public/images/dark-abstract-bg.png"
+    description: "Deep dark professional abstract background with very subtle elegant neon blue and violet geometric line gradients, clean and modern"
+    aspect_ratio: "16:9"
+
+notes:
+  - "Using API proxyFetch generated hook to fetch raw HTML strings"
+  - "The UI generates a blob URL from the HTML string and renders it securely in an iframe"
+  - "Browser features an internal history stack (back/forward) scoped to the session"

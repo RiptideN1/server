@@ -14,3 +14,11 @@ import * as zod from "zod";
 export const HealthCheckResponse = zod.object({
   status: zod.string(),
 });
+
+/**
+ * Fetches the given URL server-side and returns the content
+ * @summary Fetch a URL through the proxy
+ */
+export const ProxyFetchQueryParams = zod.object({
+  url: zod.coerce.string().describe("The URL to fetch"),
+});
