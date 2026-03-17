@@ -158,14 +158,16 @@ function rewriteHtml(html: string, finalUrl: string): string {
     return open + rewriteCssUrls(css, finalUrl) + close;
   });
 
-  // Inject base tag + interceptor script right after <head>
-  const injected = `<base href="${finalUrl}">${buildInjectedScript(finalUrl)}`;
+  // Inject ONLY the interceptor script — NO <base> tag.
+  // A <base href="original-url"> would cause the browser to resolve our
+  // rewritten /api/proxy?url=... paths against the original domain, breaking them.
+  // JS relative-URL resolution is handled by the OB variable inside the script.
+  const injected = buildInjectedScript(finalUrl);
   const headMatch = /<head([^>]*)>/i.exec(result);
   if (headMatch) {
     const insertAt = headMatch.index + headMatch[0].length;
     result = result.slice(0, insertAt) + injected + result.slice(insertAt);
   } else {
-    // No <head> tag — prepend
     result = `<head>${injected}</head>` + result;
   }
 
